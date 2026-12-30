@@ -118,6 +118,10 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var canGoForwardState = false
     @Published var loggingIn = false
     @Published var awaitingCode = false
+    @Published var loginStep = 0
+    var pendingCode: String?
+    var loginTimer: Timer?
+    var loginPolls = 0
     @Published var loginHint: String?
     @Published var showNativeLogin = !UserDefaults.standard.bool(forKey: "hasLoggedIn")
     var pendingEmail: String?
@@ -203,7 +207,8 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
             if !showNativeLogin || pendingEmail != nil {
                 UserDefaults.standard.set(true, forKey: "hasLoggedIn")
                 pendingEmail = nil; pendingPassword = nil
-                loggingIn = false; showNativeLogin = false; awaitingCode = false
+                loggingIn = false; showNativeLogin = false; awaitingCode = false; loginStep = 0
+                loginTimer?.invalidate(); loginTimer = nil; pendingCode = nil
             }
         }
         canGoBackState = webView.canGoBack
@@ -380,6 +385,7 @@ extension WebViewModel {
 struct NativeLoginView: View {
     @ObservedObject var model: WebViewModel
     @State private var email = ""
+    @State private var code = ""
     @State private var password = ""
     @FocusState private var focused: Int?
 
@@ -404,6 +410,7 @@ struct NativeLoginView: View {
                 .foregroundStyle(Color(red: 0.16, green: 0.12, blue: 0.10).opacity(0.5))
                 .padding(.top, 6)
             VStack(spacing: 12) {
+              if model.loginStep == 0 {
                 TextField("手机号或邮箱", text: $email)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
@@ -425,6 +432,28 @@ struct NativeLoginView: View {
                             .fill(email.isEmpty ? Color(red: 0.16, green: 0.12, blue: 0.10).opacity(0.15) : Color(red: 0.98, green: 0.50, blue: 0.24)))
                 }
                 .disabled(email.isEmpty || model.loggingIn)
+              } else {
+                TextField("邮箱验证码", text: $code)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .focused($focused, equals: 1)
+                    .submitLabel(.go)
+                    .onSubmit { submitCode() }
+                    .padding(.horizontal, 16)
+                    .frame(height: 52)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white))
+                    .foregroundStyle(Color(red: 0.16, green: 0.12, blue: 0.10))
+                Button(action: submitCode) {
+                    Text(model.loggingIn ? "登录中…" : "登录")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(code.count < 4 ? Color(red: 0.16, green: 0.12, blue: 0.10).opacity(0.15) : Color(red: 0.98, green: 0.50, blue: 0.24)))
+                }
+                .disabled(code.count < 4 || model.loggingIn)
+              }
             }
             .padding(.horizontal, 28)
             .padding(.top, 34)
@@ -451,48 +480,106 @@ struct NativeLoginView: View {
         focused = nil
         model.nativeLogin(email: email, password: password)
     }
+
+    func submitCode() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        focused = nil
+        model.submitCode(code)
+    }
 }
 
 extension WebViewModel {
     func nativeLogin(email: String, password: String) {
         loggingIn = true
-        loginHint = nil
+        loginHint = "正在发送验证码…"
+        loginStep = 0
         pendingEmail = email
         pendingPassword = password
+        pendingCode = nil
         webView.load(URLRequest(url: URL(string: "https://muse.ai")!))
+        startLoginPolling()
     }
 
-    func tryFillLogin() {
-        guard let email = pendingEmail, let password = pendingPassword else { return }
-        let e = email.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
-        let p = password.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+    func submitCode(_ code: String) {
+        loggingIn = true
+        loginHint = "正在登录…"
+        pendingCode = code
+        startLoginPolling()
+    }
+
+    func startLoginPolling() {
+        loginTimer?.invalidate()
+        loginPolls = 0
+        loginTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.pollLoginPage()
+        }
+    }
+
+    func tryFillLogin() { pollLoginPage() }
+
+    // 网页只在后台跑：原生界面收邮箱和验证码，这里轮询把它们填进网页提交，
+    // 用户全程不碰网页输入框（网页输入在真机上输不进去）。
+    func pollLoginPage() {
+        guard pendingEmail != nil else { return }
+        loginPolls += 1
+        if loginPolls > 90 {
+            loginTimer?.invalidate(); loginTimer = nil
+            loggingIn = false
+            loginHint = "等太久了，检查网络后再试一次"
+            return
+        }
+        func esc(_ v: String?) -> String {
+            (v ?? "").replacingOccurrences(of: "\\", with: "\\\\")
+                     .replacingOccurrences(of: "'", with: "\\'")
+        }
         let js = """
         (function(){
-          var m=document.querySelector('meta[name=viewport]');
-          if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}
-          m.content='width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover';
           function setVal(el,v){var s=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;s.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}
-          var em=document.querySelector('input[type=email],input[type=tel],input[name*=email i],input[autocomplete=username],input:not([type=password]):not([type=hidden])');
-          var pw=document.querySelector('input[type=password]');
-          if(em){setVal(em,'\(e)');}
-          if(pw){setVal(pw,'\(p)');}
-          var btn=document.querySelector('button[type=submit]')||Array.from(document.querySelectorAll('button')).find(b=>/继续|continue|log in|sign in|登录/i.test(b.textContent));
-          if(em&&btn){setTimeout(function(){btn.click();},500);return 'submitted';}
-          return em?'filled':'noform';
+          function clickBtn(re){var b=Array.from(document.querySelectorAll('button')).find(x=>re.test(x.textContent)&&!x.disabled);if(b){b.click();return true;}return false;}
+          var boxes=Array.from(document.querySelectorAll('input[maxlength="1"],input[autocomplete="one-time-code"],input[inputmode="numeric"]')).filter(i=>i.offsetParent!==null);
+          var code='\(esc(pendingCode))';
+          if(boxes.length>=4){
+            if(!code) return 'code_page';
+            if(window.__museCodeDone) return 'code_submitted';
+            window.__museCodeDone=true;
+            boxes.slice(0,code.length).forEach(function(el,i){el.focus();setVal(el,code[i]);el.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true}));});
+            setTimeout(function(){clickBtn(/继续|continue|verify|登录|log in|sign in|确认/i);},600);
+            return 'code_submitted';
+          }
+          if(boxes.length>=1 && /code|验证码|otp/i.test(document.body.innerText.slice(0,2000))){
+            if(!code) return 'code_page';
+            if(window.__museCodeDone) return 'code_submitted';
+            window.__museCodeDone=true;
+            setVal(boxes[0],code);
+            setTimeout(function(){clickBtn(/继续|continue|verify|登录|log in|sign in|确认/i);},600);
+            return 'code_submitted';
+          }
+          var em=document.querySelector('input[type=email],input[type=tel],input[name*=email i],input[autocomplete=username]');
+          if(em){
+            if(window.__museEmailDone) return 'email_submitted';
+            setVal(em,'\(esc(pendingEmail))');
+            window.__museEmailDone=true;
+            setTimeout(function(){
+              var btn=document.querySelector('button[type=submit]');
+              if(btn&&!btn.disabled){btn.click();}
+              else{clickBtn(/继续|continue|发送|send|登录|log in|sign in/i);}
+            },500);
+            return 'email_submitted';
+          }
+          if(clickBtn(/邮箱|email|手机号|phone/i)) return 'clicked_option';
+          return 'waiting:'+location.pathname;
         })()
         """
         webView.evaluateJavaScript(js) { [weak self] result, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
-                if (result as? String) == "submitted" {
-                    // 邮箱已提交，接下来要在网页里输验证码，先把网页露出来，
-                    // 登录成功跳回首页后 didFinish 会关掉 awaitingCode 进原生界面
-                    self.awaitingCode = true
-                    self.showNativeLogin = false
+                guard let self, let state = result as? String else { return }
+                if state == "code_page" {
+                    self.loginStep = 1
                     self.loggingIn = false
-                } else if (result as? String) == "noform" {
-                    self.loginHint = "没找到登录表单，可能需要先在网页里点登录"
-                    self.loggingIn = false
+                    self.loginHint = "验证码已发送到邮箱，填进来登录"
+                    self.loginTimer?.invalidate(); self.loginTimer = nil
+                } else if state == "code_submitted" {
+                    self.loginHint = "正在登录…"
                 }
             }
         }
