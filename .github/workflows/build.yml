@@ -1,0 +1,128 @@
+name: Build MuseNative tipa
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          brew install xcodegen
+          brew install ldid || {
+            git clone --depth 1 https://github.com/saurik/ldid.git /tmp/ldid
+            make -C /tmp/ldid -j4
+            sudo cp /tmp/ldid/ldid /usr/local/bin/ldid
+          }
+          ldid 2>&1 | head -1 || true
+
+      - name: Generate icon and project
+        run: |
+          python3 scripts/make_icon.py
+          xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project MuseClient.xcodeproj -scheme MuseClient \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package tipa with entitlements
+        run: |
+          APP=$(find build -name "MuseClient.app" -type d | head -1)
+          echo "APP=$APP"
+          cp MuseClient/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png "$APP/AppIcon1024.png"
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleIcons" "$APP/Info.plist" || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIcons dict" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIcons:CFBundlePrimaryIcon dict" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles array" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles:0 string AppIcon1024" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName string AppIcon1024" "$APP/Info.plist"
+          ldid -S"$(pwd)/entitlements.plist" "$APP/MuseClient"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry MuseClient.tipa Payload
+          ls -lh MuseClient.tipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseClient-tipa
+          path: MuseClient.tipa
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" MuseClient.tipa \
+            --title "Muse 原生仿制版 $TAG" \
+            --notes "TrollStore 安装包（.tipa）。iOS 16.0+。" || \
+          gh release upload "$TAG" MuseClient.tipa --clobber
+
+      - name: Build simulator app
+        id: simbuild
+        continue-on-error: true
+        run: |
+          xcodebuild -project MuseClient.xcodeproj -scheme MuseClient \
+            -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-sim \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+          APP=$(find build-sim -name "MuseClient.app" -type d | head -1)
+          echo "SIM_APP=$APP"
+          ditto -c -k --keepParent "$APP" MuseClient-simulator.zip
+          ls -lh MuseClient-simulator.zip
+
+      - name: Simulator screenshot
+        if: steps.simbuild.outcome == 'success'
+        continue-on-error: true
+        run: |
+          APP=$(find build-sim -name "MuseClient.app" -type d | head -1)
+          UDID=$(python3 - <<'PYEOF'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
+          candidates = []
+          for runtime, devices in data["devices"].items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d["name"]:
+                      candidates.append((runtime, d["name"], d["udid"]))
+          candidates.sort()
+          print(candidates[-1][2] if candidates else "")
+          PYEOF
+          )
+          echo "UDID=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.ilyywe.musenative
+          sleep 6
+          xcrun simctl io "$UDID" screenshot sim-screenshot.png
+          ls -lh sim-screenshot.png
+
+      - name: Upload simulator artifact
+        if: steps.simbuild.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseClient-simulator
+          path: |
+            MuseClient-simulator.zip
+            sim-screenshot.png
+          if-no-files-found: ignore
