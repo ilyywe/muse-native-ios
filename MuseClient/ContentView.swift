@@ -10,9 +10,9 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             Color(red: 0.98, green: 0.96, blue: 0.93).ignoresSafeArea()
-            if showWeb || model.showNativeLogin {
+            if showWeb || model.showNativeLogin || model.awaitingCode {
                 VStack(spacing: 0) {
-                    if showWeb && !model.showNativeLogin {
+                    if showWeb && !model.awaitingCode && !model.showNativeLogin {
                         HStack {
                             Button("返回原生") { showWeb = false }
                                 .font(.system(size: 15, weight: .semibold))
@@ -117,6 +117,7 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var canGoBackState = false
     @Published var canGoForwardState = false
     @Published var loggingIn = false
+    @Published var awaitingCode = false
     @Published var loginHint: String?
     @Published var showNativeLogin = !UserDefaults.standard.bool(forKey: "hasLoggedIn")
     var pendingEmail: String?
@@ -202,7 +203,7 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
             if !showNativeLogin || pendingEmail != nil {
                 UserDefaults.standard.set(true, forKey: "hasLoggedIn")
                 pendingEmail = nil; pendingPassword = nil
-                loggingIn = false; showNativeLogin = false
+                loggingIn = false; showNativeLogin = false; awaitingCode = false
             }
         }
         canGoBackState = webView.canGoBack
@@ -484,6 +485,9 @@ extension WebViewModel {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if (result as? String) == "submitted" {
+                    // 邮箱已提交，接下来要在网页里输验证码，先把网页露出来，
+                    // 登录成功跳回首页后 didFinish 会关掉 awaitingCode 进原生界面
+                    self.awaitingCode = true
                     self.showNativeLogin = false
                     self.loggingIn = false
                 } else if (result as? String) == "noform" {
