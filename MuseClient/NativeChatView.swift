@@ -27,7 +27,7 @@ final class NativeChatModel: ObservableObject {
     }
 
     func reconnect() async {
-        gateway?.close()
+        await gateway?.close()
         gateway = nil
         phase = .connecting
         await connect()
