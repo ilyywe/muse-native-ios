@@ -6,3 +6,4 @@
 - 登录是纯原生邮箱+验证码接口链（`NativeAuth.swift`），全程没有 WebView；登录一次后 cookie 持久化，重启免登
 - 没有官方推送通知；协议无版本号，Meta 改版可能需要跟着修
 - GitHub Actions 编译：`.tipa` 在 Releases，模拟器包和截图在 Artifacts
+- 构建说明：push 到 main 自动触发编译，只编最新版，产物为巨魔可装的 `.tipa`
