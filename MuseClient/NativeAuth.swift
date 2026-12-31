@@ -227,7 +227,7 @@ actor NativeAuthClient {
         let req = try museRequest("/api/auth/native/restart", jsonBody: ["resume": false])
         let (data, resp) = try await http.perform(req)
         let dict = Self.jsonDict(data)
-        guard resp.statusCode == 200, let dict,
+        guard Self.isSuccess(resp.statusCode), let dict,
               let token = Self.findString(dict, keys: ["csrf_token", "csrfToken"]), !token.isEmpty
         else {
             throw authError("建立登录流失败（\(resp.statusCode)）：\(Self.snippet(data))")
@@ -244,7 +244,7 @@ actor NativeAuthClient {
         if Self.isCSRFError(status: resp.statusCode, data: data) {
             throw authError("csrfFailed")
         }
-        guard resp.statusCode == 200 else {
+        guard Self.isSuccess(resp.statusCode) else {
             throw authError(Self.serverMessage(data)
                 ?? "验证码没发出去（\(resp.statusCode)）：\(Self.snippet(data))")
         }
@@ -282,7 +282,7 @@ actor NativeAuthClient {
         if Self.isCSRFError(status: resp.statusCode, data: data) {
             throw authError("csrfFailed")
         }
-        guard resp.statusCode == 200, let dict = Self.jsonDict(data) else {
+        guard Self.isSuccess(resp.statusCode), let dict = Self.jsonDict(data) else {
             throw authError(Self.serverMessage(data)
                 ?? "验证码验证失败（\(resp.statusCode)）：\(Self.snippet(data))")
         }
@@ -301,7 +301,7 @@ actor NativeAuthClient {
             try await restart()
             throw authError("登录流已刷新，请重新获取验证码再登录。")
         }
-        guard resp.statusCode == 200, let dict = Self.jsonDict(data) else {
+        guard Self.isSuccess(resp.statusCode), let dict = Self.jsonDict(data) else {
             throw authError("选择账号失败（\(resp.statusCode)），服务端返回：\(Self.snippet(data))")
         }
         return try await handleAuthResponse(dict, rawData: data)
@@ -357,7 +357,7 @@ actor NativeAuthClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data()
         let (data, resp) = try await http.perform(req)
-        guard resp.statusCode == 200 else {
+        guard Self.isSuccess(resp.statusCode) else {
             throw authError("登录校验没通过（\(resp.statusCode)）：\(Self.snippet(data))")
         }
         http.archiveCookies()
@@ -367,6 +367,13 @@ actor NativeAuthClient {
 
     private static func jsonDict(_ data: Data) -> [String: Any]? {
         (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// The native auth endpoints answer 201 on success (e.g. restart),
+    /// so any 2xx counts; errors surface only on non-2xx or when a
+    /// required field is missing from the body.
+    private static func isSuccess(_ statusCode: Int) -> Bool {
+        (200..<300).contains(statusCode)
     }
 
     /// Depth-first search for the first non-empty string under any of `keys`.
