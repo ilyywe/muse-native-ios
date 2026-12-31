@@ -1,10 +1,11 @@
 import Foundation
 import CryptoKit
-import WebKit
 
 // Native client for the muse.ai gateway protocol (the same channel the web
 // app uses): cookie auth over HTTPS, then Noise-XX over WebSocket carrying
-// protobuf envelopes. Protocol shape cross-checked against community clients
+// protobuf envelopes. Login itself is pure-native email + OTP (NativeAuth.swift);
+// cookies live in the shared HTTPCookieStorage and are archived across
+// launches. Protocol shape cross-checked against community clients
 // (muse-cli / muse-gateway, MIT) on 2026-12-30. The protocol is unversioned
 // and may change when Meta updates the web app.
 
@@ -230,15 +231,15 @@ actor NativeGateway {
     private var busy = false
     private(set) var steps: [String] = []
 
-    private let cookieHeader: String
     private var vmID = ""
     private var accessToken = ""
 
-    init(cookieHeader: String) { self.cookieHeader = cookieHeader }
-
     private func headers(auth: Bool = false) -> [String: String] {
+        // No manual Cookie header: the shared session sends cookies from
+        // HTTPCookieStorage and stores rotations (hatch_sess) back into
+        // it, so the archived jar always holds the freshest values.
         var h = [
-            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.3 Mobile/15E148 Safari/604.1",
+            "User-Agent": NativeAuthClient.userAgent,
             "Referer": "https://muse.ai/",
             "Origin": "https://muse.ai",
             "Sec-Fetch-Site": "same-origin",
@@ -246,7 +247,6 @@ actor NativeGateway {
             "Sec-Fetch-Dest": "empty",
             "Accept": "application/json",
             "Content-Type": "application/json",
-            "Cookie": cookieHeader,
         ]
         if auth { h["Authorization"] = "Bearer \(accessToken)" }
         return h
@@ -258,8 +258,8 @@ actor NativeGateway {
         req.timeoutInterval = 20
         for (k, v) in headers(auth: auth) { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, resp) = try await NativeHTTP.shared.perform(req)
+        let code = resp.statusCode
         guard code == 200 else {
             throw apiError("\(url.split(separator: "/").last ?? "") 返回 \(code)，登录可能过期")
         }
@@ -317,7 +317,7 @@ actor NativeGateway {
             URLQueryItem(name: "auth_token", value: token),
             URLQueryItem(name: "app_id", value: "hatch-web"),
         ]
-        let ws = URLSession.shared.webSocketTask(with: comps.url!)
+        let ws = NativeHTTP.shared.session.webSocketTask(with: comps.url!)
         task = ws
         ws.resume()
         let noise = NoiseXX()
@@ -521,10 +521,11 @@ enum NativeSession {
         return id
     }
 
-    /// Cookie header for muse.ai from the web login store. Values never leave the device.
-    static func cookieHeader() async -> (header: String, names: [String]) {
-        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-        let mine = cookies.filter { $0.domain == "muse.ai" || $0.domain == ".muse.ai" }
+    /// Cookie header for muse.ai from the shared HTTPCookieStorage
+    /// (populated by the native login chain, archived across launches).
+    /// Values never leave the device; only names are used for display.
+    static func cookieHeader() -> (header: String, names: [String]) {
+        let mine = NativeHTTP.shared.museCookies()
         let header = mine.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
         return (header, mine.map { $0.name }.sorted())
     }

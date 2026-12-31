@@ -34,13 +34,13 @@ final class NativeChatModel: ObservableObject {
     }
 
     private func connect() async {
-        let (header, names) = await NativeSession.cookieHeader()
-        guard names.contains("hatch_sess") else {
+        let (_, names) = NativeSession.cookieHeader()
+        guard !names.isEmpty else {
             phase = .needsLogin
             return
         }
         steps = ["已找到登录会话"]
-        let gw = NativeGateway(cookieHeader: header)
+        let gw = NativeGateway()
         gateway = gw
         do {
             try await gw.connect()
@@ -93,7 +93,6 @@ final class NativeChatModel: ObservableObject {
 struct NativeChatView: View {
     @StateObject private var model = NativeChatModel()
     var onNeedLogin: () -> Void
-    var onShowWeb: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -128,12 +127,6 @@ struct NativeChatView: View {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(accent)
-                    .frame(width: 44, height: 44)
-            }
-            Button(action: onShowWeb) {
-                Image(systemName: "globe")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(ink.opacity(0.45))
                     .frame(width: 44, height: 44)
             }
         }
@@ -196,7 +189,7 @@ struct NativeChatView: View {
                     Button("重试") { Task { await model.reconnect() } }
                         .buttonStyle(.borderedProminent).tint(accent)
                         .frame(minHeight: 44)
-                    Button("先用网页版") { onShowWeb() }
+                    Button("重新登录") { onNeedLogin() }
                         .buttonStyle(.bordered)
                         .frame(minHeight: 44)
                 }
